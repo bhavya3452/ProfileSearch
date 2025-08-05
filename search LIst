@@ -1,0 +1,462 @@
+@AndroidEntryPoint
+class ProfileSearchListBottomSheet(
+    private var title: String,
+    private var isSubTitleShown: Boolean,
+    private var userId: Int?,
+    private var brandId: String?,
+    private var campusId: String?,
+    private var totalViewCount: Int? = 0
+) : BaseBottomSheetDialog<ProfileSearchListBottomSheetBinding, ProfileSearchListViewModel>(),
+    ProfileSearchListAdapter.OnItemClickListener {
+
+    private var searchText = Constants.sEmptyString
+    private var profileSearchListAdapter: ProfileSearchListAdapter? = null
+    private var apiJob: Job? = null
+    private var isLoading: Boolean = false
+    private var isLastPage: Boolean = false
+    private var offset: Int = 1
+    private lateinit var scrollListener: RecyclerViewScrollListener
+    private var isPaginationRequired = false
+    private var profileList: ArrayList<ProfileSearchListDataModel.Data> = arrayListOf()
+    private var limit: Int = 20
+    private var totalCount: Int = 0
+
+    @Inject
+    lateinit var cache: Cache
+
+    override fun onBindingCreated(savedInstanceState: Bundle?) {
+        binding.parentLayout.post {
+            val screenHeight = requireActivity().displayMetrics().heightPixels
+            val marginTop = this.resources.getDimensionPixelSize(com.intuit.sdp.R.dimen._64sdp)
+            binding.parentLayout.layoutParams.height = screenHeight - marginTop
+            binding.parentLayout.requestLayout()
+            (dialog as? BottomSheetDialog)?.behavior?.state = BottomSheetBehavior.STATE_EXPANDED
+            (dialog as? BottomSheetDialog)?.behavior?.isDraggable = false
+        }
+        setToolBar()
+        setClickListeners()
+        setImageViewSize()
+        setSearchBar()
+        cursorColor()
+        setNoDisplayErrorText()
+        initializeRecyclerView()
+        if (isSubTitleShown) {
+            getProfileViewersListAPI(searchText = searchText)
+        } else {
+            getProfileFollowersListAPI()
+        }
+    }
+
+    private fun setToolBar() {
+        binding.tvTitleName.text = title
+        if (isSubTitleShown) {
+            binding.tvViewedProfileDesc.visibility = View.INVISIBLE
+            binding.closeIcon.visibility = View.GONE
+        } else {
+            binding.tvViewedProfileDesc.visibility = View.GONE
+            binding.closeIcon.visibility = View.GONE
+        }
+    }
+
+    private fun setClickListeners() {
+        binding.closeIcon.setOnClickListener {
+            dismiss()
+        }
+    }
+
+    private fun setNoDisplayErrorText() {
+        binding.noResult.noDisplayLl.setBackgroundColor(
+            ContextCompat.getColor(
+                requireContext(),
+                R.color.admission_payment_white_and_bunting
+            )
+        )
+        binding.noResult.vmsCardId.setTextColor(
+            ContextCompat.getColor(
+                requireContext(),
+                R.color.admission_select_child
+            )
+        )
+        binding.noResult.vmsCardId.text =
+            getString(R.string.profile_oops_we_couldn_t_find_anything_try_a_different_search)
+        binding.noResult.vmsErrorIg.setImageResource(R.drawable.new_message_no_error_dark)
+    }
+
+    private fun setImageViewSize() {
+        binding.noResult.vmsErrorIg.let { imageView ->
+            val layoutParams = imageView.layoutParams
+            layoutParams.width = resources.getDimensionPixelSize(R.dimen.tms_173sdp)
+            layoutParams.height = resources.getDimensionPixelSize(R.dimen.tms_160sdp)
+            imageView.layoutParams = layoutParams
+        }
+    }
+
+    private fun initializeRecyclerView() {
+        binding.profileSearchRv.apply {
+            profileSearchListAdapter = ProfileSearchListAdapter(
+                requireContext(),
+                list = profileList,
+                this@ProfileSearchListBottomSheet
+            )
+            layoutManager =
+                LinearLayoutManager(requireContext(), LinearLayoutManager.VERTICAL, false)
+            adapter = profileSearchListAdapter
+        }
+        scrollListener = object : RecyclerViewScrollListener() {
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                super.onScrolled(recyclerView, dx, dy)
+                val layoutManager = binding.profileSearchRv.layoutManager as LinearLayoutManager
+                val totalItemCount = layoutManager.itemCount
+                val lastVisibleItemPosition: Int =
+                    (binding.profileSearchRv.layoutManager as LinearLayoutManager).findLastCompletelyVisibleItemPosition()
+
+                if (!isLoading && !isLastPage) {
+                    if (profileList.size < totalCount && lastVisibleItemPosition == totalItemCount - 1) {
+                        offset++
+                        isLoading = true
+                        if (isSubTitleShown) {
+                            getProfileViewersListAPI(searchText = searchText)
+                        } else {
+                            getProfileFollowersListAPI()
+                        }
+                    }
+                }
+            }
+
+            override fun onItemIsFirstVisibleItem(
+                index: Int,
+                lastCompleteVisibleIndex: Int,
+                firstPartialVisibleItem: Int,
+                lastPartialVisibleItem: Int
+            ) {
+
+            }
+        }
+        binding.profileSearchRv.addOnScrollListener(scrollListener)
+    }
+
+    private fun setSearchBar() {
+        binding.apply {
+            searchIconIv.setImageResource(R.drawable.new_comm_search_icon)
+            searchIconIv.imageTintList =
+                ContextCompat.getColorStateList(requireContext(), R.color.btn_arrow_forword)
+            clearIcon.setImageResource(R.drawable.todo_cross_icon)
+            clearIcon.imageTintList =
+                ContextCompat.getColorStateList(requireContext(), R.color.todo_121926_ffffff)
+            initSearchView(etSearchView, clearIcon)
+        }
+    }
+
+    private fun showPaginationLoader(show: Boolean) {
+        if (offset == 1) {
+            binding.progressBar.visibility = if (show) View.VISIBLE else View.GONE
+            binding.progressPagination.visibility = View.GONE
+        } else {
+            binding.progressBar.visibility = View.GONE
+            binding.progressPagination.visibility = if (show) View.VISIBLE else View.GONE
+        }
+    }
+
+    private fun hideProgressBar() {
+        binding.progressBar.visibility = View.GONE
+        binding.progressPagination.visibility = View.GONE
+    }
+
+    fun getProfileViewersListAPI(searchText: String) {
+        showPaginationLoader(true)
+        viewModel.getProfileViewersList(
+            skip = offset,
+            limit = limit,
+            searchByName = searchText,
+            userId = userId,
+            brandId = brandId,
+            campusId = campusId
+        ).observe(viewLifecycleOwner) { it ->
+            when (it) {
+                is Result.Success -> {
+                    hideProgressBar()
+                    if (it.data != null) {
+                        totalCount = it.data.count ?: 0
+                        if (offset == 1) {
+                            profileList.clear()
+                        }
+                        if (profileList.size >= totalCount) {
+                            isLastPage = true
+                        }
+                        isLoading = false
+                        isPaginationRequired = true
+                        val mappedDataList = it.data.data.map {
+                            viewModel.mapToUserProfileViewersListDataModel(it)
+                        }
+                        profileList.addAll(mappedDataList)
+                        profileList.let { it1 -> profileSearchListAdapter?.setData(it1) }
+                        if (it.data.data.isNullOrEmpty()) {
+                            binding.noResult.noDisplayLl.visibility = View.VISIBLE
+                            binding.profileSearchRv.visibility = View.GONE
+                        } else {
+                            binding.noResult.noDisplayLl.visibility = View.GONE
+                            binding.profileSearchRv.visibility = View.VISIBLE
+                        }
+                    }
+                    binding.tvViewedProfileDesc.text = getString(
+                        R.string._31_people_viewed_your_profile_in_the_last_30_days,
+                        totalViewCount
+                    )
+                    binding.tvViewedProfileDesc.visibility = View.VISIBLE
+                }
+
+                is Result.Failure -> {
+                    hideProgressBar()
+                    if (it.message == Constants.authError) {
+                        navigateToLoginActivity()
+                    } else if (it.message.equals("ERROR 400 No record found", ignoreCase = true)) {
+                        binding.noResult.noDisplayLl.visibility = View.VISIBLE
+                        binding.profileSearchRv.visibility = View.GONE
+                        binding.tvViewedProfileDesc.text = getString(
+                            R.string._31_people_viewed_your_profile_in_the_last_30_days,
+                            totalViewCount
+                        )
+                        binding.tvViewedProfileDesc.visibility = View.VISIBLE
+                    } else {
+                        showErrorDialog(it.message)
+                    }
+                }
+
+                is Result.NetworkError -> {
+                    hideProgressBar()
+                    showErrorDialog(getString(R.string.lms_no_internet_connection))
+                }
+
+                else -> {}
+            }
+        }
+    }
+
+
+    fun getProfileFollowersListAPI() {
+        showPaginationLoader(true)
+        viewModel.getProfileFollowersList(
+            skip = offset,
+            limit = limit,
+            userId = userId,
+            brandId = brandId,
+            campusId = campusId,
+            searchByName = searchText
+        ).observe(viewLifecycleOwner) { it ->
+            when (it) {
+                is Result.Success -> {
+                    hideProgressBar()
+                    totalCount = it.data?.count ?: 0
+                    if (it.data != null) {
+                        if (offset == 1) {
+                            profileList.clear()
+                        }
+                        if (profileList.size >= totalCount) {
+                            isLastPage = true
+                        }
+                        isLoading = false
+                        isPaginationRequired = true
+                        val mappedDataList = it.data.data.map {
+                            viewModel.mapToUserProfileFollowersListDataModel(it)
+                        }
+                        profileList.addAll(mappedDataList)
+                        profileList.let { it1 -> profileSearchListAdapter?.setData(it1) }
+                        if (it.data.data.isNullOrEmpty()) {
+                            binding.noResult.noDisplayLl.visibility = View.VISIBLE
+                            binding.profileSearchRv.visibility = View.GONE
+                        } else {
+                            binding.noResult.noDisplayLl.visibility = View.GONE
+                            binding.profileSearchRv.visibility = View.VISIBLE
+                        }
+                    }
+                }
+
+                is Result.Failure -> {
+                    hideProgressBar()
+                    if (it.message == Constants.authError) {
+                        navigateToLoginActivity()
+                    } else if (it.message.equals("ERROR 400 No records found", ignoreCase = true)) {
+                        binding.noResult.noDisplayLl.visibility = View.VISIBLE
+                        binding.profileSearchRv.visibility = View.GONE
+                    } else {
+                        showErrorDialog(it.message)
+                    }
+                }
+
+                is Result.NetworkError -> {
+                    hideProgressBar()
+                    showErrorDialog(getString(R.string.lms_no_internet_connection))
+                }
+
+                else -> {}
+            }
+        }
+    }
+
+    private fun initSearchView(searchView: AppCompatEditText, clearIcon: AppCompatImageView) {
+        searchView.apply {
+            addTextChangedListener {
+                clearIcon.visibility = if (it.isNullOrEmpty()) View.GONE else View.VISIBLE
+
+                apiJob?.cancel()
+                apiJob = lifecycleScope.launch(Dispatchers.Main) {
+                    delay(2000)
+                    val currentText = it.toString().trim()
+                    if (currentText.isEmpty() || currentText.length < 3) {
+                        resetSearchAndFetchAll()
+                        binding.profileSearchRv.visibility = View.VISIBLE
+                        binding.noResult.noDisplayLl.visibility = View.GONE
+                    } else {
+                        searchText = currentText
+                        offset = 1
+                        if (isSubTitleShown) {
+                            getProfileViewersListAPI(searchText = searchText)
+                        } else {
+                            getProfileFollowersListAPI()
+                        }
+                    }
+                }
+
+                if (hasFocus()) {
+                    binding.llSearch.background = ContextCompat.getDrawable(
+                        requireContext(),
+                        R.drawable.new_comm_searchview_foused_bg
+                    )
+                } else {
+                    binding.llSearch.background = ContextCompat.getDrawable(
+                        requireContext(),
+                        R.drawable.new_comm_searchview_unfoused_bg
+                    )
+                }
+            }
+
+            setOnFocusChangeListener { _, hasFocus ->
+                binding.llSearch.background = ContextCompat.getDrawable(
+                    requireContext(),
+                    if (hasFocus) R.drawable.new_comm_searchview_foused_bg
+                    else R.drawable.new_comm_searchview_unfoused_bg
+                )
+            }
+        }
+
+        clearIcon.setOnClickListener {
+            searchView.setText(Constants.sEmptyString)
+            clearIcon.visibility = View.GONE
+            CommonUtils.hideKeyboardFromView(requireContext())
+            resetSearchAndFetchAll()
+        }
+    }
+
+    private fun resetSearchAndFetchAll() {
+        searchText = Constants.sEmptyString
+        offset = 1
+        isLastPage = false
+        isLoading = false
+
+        if (isSubTitleShown) {
+            getProfileViewersListAPI(searchText = searchText)
+        } else {
+            getProfileFollowersListAPI()
+        }
+    }
+
+    private fun cursorColor() {
+        binding.apply {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                etSearchView.setTextCursorDrawable(null)
+                etSearchView.setTextCursorDrawable(
+                    ContextCompat.getDrawable(
+                        requireContext(),
+                        R.drawable.message_custom_cursor_drawable
+                    )
+                )
+            }
+            etSearchView.setTextCursorColor(
+                ContextCompat.getColor(
+                    requireContext(),
+                    R.color.new_comm_text_primary_2
+                )
+            )
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    @SuppressLint("NotifyDataSetChanged")
+    fun onRefreshViews() {
+        if (isAdded) {
+            binding.apply {
+                setNoDisplayErrorText()
+                setSearchBar()
+                context?.let {
+                    parentLayout.background =
+                        ContextCompat.getDrawable(it, R.drawable.vms_v3_bottom_sheet_dialog_bg)
+                    topNatch.background =
+                        ContextCompat.getDrawable(it, R.drawable.v3_bottom_sheet_top_notch_shape)
+                    tvTitleName.setTextColor(
+                        ContextCompat.getColor(
+                            it,
+                            R.color.new_comm_text_recommended
+                        )
+                    )
+                    tvViewedProfileDesc.setTextColor(
+                        ContextCompat.getColor(
+                            it,
+                            R.color.new_comm_onboarding_parent_school_text_color
+                        )
+                    )
+                    llSearch.background = ContextCompat.getDrawable(
+                        it,
+                        if (etSearchView.isFocused) R.drawable.new_comm_searchview_foused_bg
+                        else R.drawable.new_comm_searchview_unfoused_bg
+                    )
+                    etSearchView.setTextColor(
+                        ContextCompat.getColor(
+                            it,
+                            R.color.new_comm_create_add_admin_search_text_color
+                        )
+                    )
+                    etSearchView.setTextCursorColor(
+                        ContextCompat.getColor(
+                            it,
+                            R.color.new_comm_text_primary_2
+                        )
+                    )
+                    etSearchView.setHintTextColor(
+                        ContextCompat.getColor(
+                            it,
+                            R.color.new_comm_create_add_admin_search_hint_color
+                        )
+                    )
+                    closeIcon.imageTintList =
+                        ContextCompat.getColorStateList(it, R.color.new_comm_text_secondary)
+                }
+            }
+            profileSearchListAdapter?.notifyDataSetChanged()
+        }
+    }
+
+    override fun onNoSearchResultFound() {
+        binding.profileSearchRv.visibility = View.GONE
+        binding.noResult.noDisplayLl.visibility = View.VISIBLE
+    }
+
+    override fun onSearchResultFound() {
+        binding.profileSearchRv.visibility = View.VISIBLE
+        binding.noResult.noDisplayLl.visibility = View.GONE
+    }
+
+    override fun onProfileClick(data: ProfileSearchListDataModel.Data) {
+        val profile = ProfileInfoModel(
+            userId = data.viewerUserId.toString(),
+            brandId = data.viewerBrandId.toString(),
+            campusId = data.viewerCampusId.toString()
+        )
+        navigateToProfile(profile)
+    }
+
+    private fun navigateToProfile(profile: ProfileInfoModel) {
+        val intent = Intent(requireContext(), ProfileHomeActivity::class.java)
+        intent.putExtra("DATA", profile)
+        startActivity(intent)
+    }
+}
